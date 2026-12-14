@@ -160,3 +160,49 @@ def Jr_inv(phi):
         D = 1.0 / th2 - 1.0 / (2.0 * th * np.tan(0.5 * th))
 
     return np.eye(3) + 0.5 * K + D * (K @ K)
+
+
+# =============================================================================
+#                      QUATERNIONS (για το πραγματικό drone)
+#   Το Crazyflie δίνει τον προσανατολισμό ως μοναδιαίο quaternion q = (w, x, y, z).
+#   Εμείς δουλεύουμε με R ∈ SO(3)  ->  μετατροπή μόνο στην «είσοδο» από το drone.
+#   (q και −q είναι ο ΙΔΙΟΣ προσανατολισμός: δίνουν τον ίδιο R.)
+# =============================================================================
+def quat_to_R(q):
+    """q = (w, x, y, z)  ->  R.   Κανονικοποιεί πρώτα (το q του drone δεν είναι ακριβώς μοναδιαίο)."""
+    w, x, y, z = np.asarray(q, dtype=float) / np.linalg.norm(q)
+    return np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y - w * z),     2 * (x * z + w * y)],
+        [2 * (x * y + w * z),     1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+        [2 * (x * z - w * y),     2 * (y * z + w * x),     1 - 2 * (x * x + y * y)]])
+
+
+def R_to_quat(R):
+    """R -> q = (w, x, y, z) με w ≥ 0 (μέθοδος Shepperd: διαιρούμε με το ΜΕΓΑΛΥΤΕΡΟ στοιχείο)."""
+    R = np.asarray(R, dtype=float)
+    tr = np.trace(R)
+    d = np.array([tr, R[0, 0], R[1, 1], R[2, 2]])
+    i = int(np.argmax(d))
+    if i == 0:
+        w = 0.5 * np.sqrt(1 + tr)
+        q = [w, (R[2, 1] - R[1, 2]) / (4 * w), (R[0, 2] - R[2, 0]) / (4 * w), (R[1, 0] - R[0, 1]) / (4 * w)]
+    elif i == 1:
+        x = 0.5 * np.sqrt(1 + 2 * R[0, 0] - tr)
+        q = [(R[2, 1] - R[1, 2]) / (4 * x), x, (R[0, 1] + R[1, 0]) / (4 * x), (R[0, 2] + R[2, 0]) / (4 * x)]
+    elif i == 2:
+        y = 0.5 * np.sqrt(1 + 2 * R[1, 1] - tr)
+        q = [(R[0, 2] - R[2, 0]) / (4 * y), (R[0, 1] + R[1, 0]) / (4 * y), y, (R[1, 2] + R[2, 1]) / (4 * y)]
+    else:
+        z = 0.5 * np.sqrt(1 + 2 * R[2, 2] - tr)
+        q = [(R[1, 0] - R[0, 1]) / (4 * z), (R[0, 2] + R[2, 0]) / (4 * z), (R[1, 2] + R[2, 1]) / (4 * z), z]
+    q = np.array(q)
+    return q if q[0] >= 0 else -q
+
+
+def R_to_rpy_deg(R):
+    """Μόνο για ΕΚΤΥΠΩΣΗ (έλεγχος με το χέρι): roll, pitch, yaw σε μοίρες (σύμβαση ZYX).
+    Ο ελεγκτής ΔΕΝ χρησιμοποιεί γωνίες Euler."""
+    roll = np.arctan2(R[2, 1], R[2, 2])
+    pitch = -np.arcsin(np.clip(R[2, 0], -1.0, 1.0))
+    yaw = np.arctan2(R[1, 0], R[0, 0])
+    return np.rad2deg([roll, pitch, yaw])

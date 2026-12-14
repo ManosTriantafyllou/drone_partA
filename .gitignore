@@ -1,0 +1,9 @@
+# περιβάλλον Python (το φτιάχνει το setup_env.py)
+.venv/
+
+# αρχεία που φτιάχνει μόνη της η Python / το macOS / το cflib
+__pycache__/
+*.pyc
+.DS_Store
+cache/
+_to_delete/

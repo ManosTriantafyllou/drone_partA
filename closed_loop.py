@@ -1,5 +1,5 @@
 """
-closed_loop.py — Μέρος Α, Βήμα 8 (Τεστ 4 / Sim2Sim, κομμάτι 3α):
+closed_loop.py — Μέρος Α, Βήματα 8–9 (Τεστ 4 / Sim2Sim, κομμάτι 3α):
 ο hover LQR χτισμένος με το ΑΝΑΓΝΩΡΙΣΜΕΝΟ μοντέλο, πάνω στον «αληθινό» προσομοιωτή.
 
 Τρία πράγματα αλλάζουν σε σχέση με τον ονομαστικό ελεγκτή:
@@ -63,8 +63,12 @@ class IdentifiedHoverLQR:
         T_cmd = u_N[0] / kT(t)                          -> «μετάφραση» για το drone
     """
 
-    def __init__(self, ident: Identified, ref, compensate=True, dt=0.01):
+    def __init__(self, ident: Identified, ref, compensate=True, dt=0.01, max_pos_err=None):
+        """max_pos_err [m]: αν δοθεί, το σφάλμα θέσης που «βλέπει» ο LQR κόβεται σε αυτό το μέτρο
+        (π.χ. 0.3 m) — ο στόχος δεν «τραβάει» ποτέ το drone πολύ απότομα, ακόμα και αν είναι μακριά.
+        Συνιστάται για το πραγματικό drone."""
         self.id, self.ref, self.comp, self.dt = ident, ref, compensate, dt
+        self.max_pos_err = max_pos_err
         prm = QuadParams(m=ident.m, D=ident.D.copy(), dt=dt)
         self.prm = prm
         xbar, _ = hover_point(prm)
@@ -95,14 +99,33 @@ class IdentifiedHoverLQR:
         return sim.x
 
     def __call__(self, t, y):
+        u = self.compute(t, y)
+        self.notify(t, u)
+        return u
+
+    def compute(self, t, y):
+        """Υπολογίζει την εντολή ΧΩΡΙΣ να την καταγράψει ως σταλμένη."""
         x = self.predict(t, y) if self.comp else y
-        uN = self.u_hover - self.K @ ominus(x, self.ref(t + (self.n_pred * self.dt if self.comp else 0)))
+        e = ominus(x, self.ref(t + (self.n_pred * self.dt if self.comp else 0)))
+        if self.max_pos_err is not None:
+            n = np.linalg.norm(e[0:3])
+            if n > self.max_pos_err:
+                e[0:3] *= self.max_pos_err / n
+        uN = self.u_hover - self.K @ e
         u = np.array([uN[0] / self.kT(t), *uN[1:4]])
-        u = np.clip(u, self.prm.u_min, self.prm.u_max)
+        return np.clip(u, self.prm.u_min, self.prm.u_max)
+
+    def notify(self, t, u):
+        """Καταγράφει την εντολή που ΣΤΑΛΘΗΚΕ (για την πρόβλεψη).  Ο βρόχος πτήσης την καλεί
+        και όταν η ασφάλεια στέλνει δική της εντολή (π.χ. «τυφλή» κάθοδος)."""
+        u = np.asarray(u, float)
         self.sent.append((t, u))
         self.trk_w.advance(u[1:4])
         self.trk_T.advance(u[0:1])
-        return u
+
+    def hover_cmd(self, t):
+        """Η εντολή ώσης που κρατάει το drone στον αέρα:  m g / kT(t)."""
+        return self.u_hover[0] / self.kT(t)
 
 
 class NominalHoverLQR:
@@ -115,8 +138,17 @@ class NominalHoverLQR:
         self.K = design_hover_lqr(prm, xbar, self.ubar)["K"]
 
     def __call__(self, t, y):
+        return self.compute(t, y)
+
+    def compute(self, t, y):
         u = self.ubar - self.K @ ominus(y, self.ref(t))
         return np.clip(u, self.prm.u_min, self.prm.u_max)
+
+    def notify(self, t, u):
+        pass
+
+    def hover_cmd(self, t):
+        return self.ubar[0]
 
 
 # =============================================================================
