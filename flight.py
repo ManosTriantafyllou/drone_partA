@@ -5,7 +5,7 @@ flight.py — Μέρος Α, Βήμα 9: ο βρόχος πτήσης (ΙΔΙΟ�
     1. r = drone.read()                    μέτρηση
     2. απόφαση = safety.check(r)           OK / LAND / BLIND / KILL
     3. u = controller(t, x)                ή εντολή ασφαλείας
-    4. drone.send(u);  logger.append(...)
+    4. drone.send(u);  logger.append(r, u, mode, στόχος ref(t), χρόνος υπολογισμού)
     5. (πραγματικό drone) αναμονή μέχρι το επόμενο «τικ»
 
 Καταστάσεις λειτουργίας (mode):
@@ -95,6 +95,9 @@ def run_flight(drone, make_controller, base_ref, T, safety: SafetyMonitor = None
                 ref.start_landing(t, r.x.p, safety.fence)
                 say(f"[{t:6.2f} s] προσγείωση ({'τέλος αποστολής' if t >= T else safety.events[-1][2]})")
 
+            t_comp = np.nan
+            if hasattr(ctrl, "set_vbat"):
+                ctrl.set_vbat(r.vbat)                 # kT(V): η ώση διορθώνεται με την τάση μπαταρίας
             if action == SafetyMonitor.BLIND:
                 u = np.array([blind_thrust * ctrl.hover_cmd(t), 0.0, 0.0, 0.0])
                 ctrl.notify(t, u)
@@ -108,11 +111,13 @@ def run_flight(drone, make_controller, base_ref, T, safety: SafetyMonitor = None
                     drone.stop()
                     result = "LANDED"
                     break
+                tc0 = time.perf_counter()
                 u = ctrl(t, r.x)
+                t_comp = time.perf_counter() - tc0
                 step_mode = mode
 
             drone.send(u)
-            logger.append(r, u, step_mode)
+            logger.append(r, u, step_mode, ref=ref(t), t_comp=t_comp)
 
             if drone.realtime:
                 t_next += dt
@@ -245,6 +250,10 @@ class ExcitationController:
 
     def notify(self, t, u):
         self.base.notify(t, u)
+
+    def set_vbat(self, v):
+        if hasattr(self.base, "set_vbat"):
+            self.base.set_vbat(v)
 
     def hover_cmd(self, t):
         return self.base.hover_cmd(t)

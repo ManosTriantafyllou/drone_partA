@@ -25,8 +25,10 @@ from closed_loop import (LagTracker, IdentifiedHoverLQR, NominalHoverLQR, XBAR, 
 
 def perfect_ident(tp):
     """Οι ΑΛΗΘΙΝΕΣ τιμές ως «αναγνωρισμένες» — μόνο για τεστ μονάδας / σύγκριση."""
-    return Identified(m=tp.m, kT0=tp.kT0, kT_sag=tp.kT_sag, D=tp.D.copy(),
-                      tau_w=tp.tau_w, tau_T=tp.tau_T, delay=tp.delay)
+    Vh = tp.vbat_oc0 - tp.vbat_load * tp.m * tp.g                 # τάση στην αιώρηση (t = 0)
+    slope = (tp.kT(0, Vh + 1e-4) - tp.kT(0, Vh - 1e-4)) / 2e-4       # γραμμικοποίηση της kT(V)
+    return Identified(m=tp.m, kT0=tp.kT(0, Vh), kT_sag=tp.kT_sag, D=tp.D.copy(),
+                      tau_w=tp.tau_w, tau_T=tp.tau_T, delay=tp.delay, kT_V=slope, V_ref=Vh)
 
 
 # -----------------------------------------------------------------------------
@@ -45,7 +47,8 @@ def test_lag_tracker():
 
 def test_prediction():
     """Χωρίς θόρυβο/άνεμο και με σωστές παραμέτρους, η πρόβλεψη x̂(t+Δ) == η αλήθεια στο t+Δ."""
-    tp = replace(TruthParams(), sigma_p=0, sigma_R=0, sigma_v=0, wind_sigma=0)
+    tp = replace(TruthParams(), sigma_p=0, sigma_R=0, sigma_v=0, wind_sigma=0,
+                 kT_exp=0.0, vbat_rate=0.0, vbat_load=0.0)          # (μπαταρία σταθερή: ακριβής σύγκριση)
     ctrl = IdentifiedHoverLQR(perfect_ident(tp), step_ref, compensate=True)
     sim = TruthSim(tp)
     y = sim.reset(XBAR)

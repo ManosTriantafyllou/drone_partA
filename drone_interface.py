@@ -60,12 +60,14 @@ class SimDrone(DroneInterface):
     """
     Επιπλέον «βλάβες» για να δοκιμάσουμε την ασφάλεια:
       dropout = (t_start, t_end): χάνεται το Lighthouse (η read() δίνει valid = False)
-      vbat0, vbat_rate          : η μπαταρία αδειάζει γραμμικά [V], [V/s]
+      vbat0, vbat_rate          : αν δοθεί vbat0: «ψεύτικη» μπαταρία που αδειάζει γραμμικά [V], [V/s]
+                                  (για τα τεστ ασφάλειας).  Αλλιώς (None): η μπαταρία του truth_sim
+                                  (αδειάζει + «βουλιάζει» με την ώση, και επηρεάζει την ώση: kT(V)).
     Αν stop(): τα μοτέρ σβήνουν (T = 0) και το drone πέφτει μέχρι το πάτωμα.
     """
 
     def __init__(self, tp: TruthParams = None, x0: State = None, seed=0,
-                 dropout=None, vbat0=4.1, vbat_rate=0.004):
+                 dropout=None, vbat0=None, vbat_rate=0.004):
         self.tp = tp or TruthParams()
         self.sim = TruthSim(self.tp, seed=seed)
         self.dt = self.tp.dt
@@ -85,6 +87,8 @@ class SimDrone(DroneInterface):
         return self.sim.t
 
     def _vbat(self):
+        if self.vbat0 is None:
+            return self.sim.measure_vbat()
         return self.vbat0 - self.vbat_rate * self.t
 
     def read(self) -> Reading:

@@ -67,8 +67,21 @@ class KillSwitch:
         self.reason = reason
 
     def start_keyboard(self, keys="k "):
-        """Νήμα που διαβάζει ΕΝΑ πλήκτρο (χωρίς Enter) από το τερματικό (macOS / Linux)."""
+        """Νήμα που διαβάζει ΕΝΑ πλήκτρο (χωρίς Enter) από το τερματικό (Windows / macOS / Linux)."""
         def worker():
+            try:
+                import msvcrt                         # Windows
+                while not self.triggered:
+                    if msvcrt.kbhit():
+                        ch = msvcrt.getwch()
+                        if ch in keys:
+                            self.trigger(f"πλήκτρο '{ch}'")
+                    else:
+                        import time
+                        time.sleep(0.01)
+                return
+            except ImportError:
+                pass
             try:
                 import termios
                 import tty
@@ -82,7 +95,7 @@ class KillSwitch:
                             self.trigger(f"πλήκτρο '{ch}'")
                 finally:
                     termios.tcsetattr(fd, termios.TCSADRAIN, old)
-            except Exception:                         # π.χ. Windows: Enter αντί για ένα πλήκτρο
+            except Exception:                         # αν δεν υπάρχει τερματικό: Enter αντί για ένα πλήκτρο
                 while not self.triggered:
                     sys.stdin.readline()
                     self.trigger("Enter")

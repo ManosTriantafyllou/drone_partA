@@ -1,5 +1,6 @@
 """
-plot_log.py — γράφημα μιας πτήσης από το logs/ (για έλεγχο και για την αναφορά).
+plot_log.py — γράφημα μιας πτήσης από το logs/ (για γρήγορο έλεγχο).
+Για σύγκριση ΠΟΛΛΩΝ πτήσεων με RMSE / σφάλμα στάσης / χρόνο υπολογισμού: evaluate_flights.py
 
     python plot_log.py logs/2027-01-08_14-32-05_hover.npz      -> το ίδιο όνομα με .png
 """
@@ -18,12 +19,14 @@ def plot(path):
     rpy = np.array([R_to_rpy_deg(r) for r in R])
     fig, ax = plt.subplots(5, 1, figsize=(9, 11), sharex=True)
     for j, lab in enumerate("xyz"):
-        ax[0].plot(t, P[:, j], label=lab)
-    ax[0].set_ylabel("θέση [m]")
+        ax[0].plot(t, P[:, j], f"C{j}", label=lab)
+        if "p_ref" in d.files and np.isfinite(d["p_ref"][:, j]).any():
+            ax[0].plot(t, d["p_ref"][:, j], f"C{j}--", lw=1, alpha=0.8)
+    ax[0].set_ylabel("θέση [m]  (-- στόχος)")
     for j, lab in enumerate(["roll", "pitch", "yaw"]):
         ax[1].plot(t, rpy[:, j], label=lab)
     ax[1].set_ylabel("γωνίες [deg]")
-    ax[2].plot(t, u[:, 0], "C4")
+    ax[2].plot(t, u[:, 0], "C4", label="T_cmd")
     ax[2].set_ylabel("εντολή T [N]")
     for j, lab in enumerate(["ωx", "ωy", "ωz"]):
         ax[3].plot(t, u[:, 1 + j], label=lab)

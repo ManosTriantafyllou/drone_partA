@@ -102,7 +102,8 @@ def test_thrust_scale_and_mass():
          a_z = kT · m_ον g / m − g  ≠ 0   -> το drone πέφτει/ανεβαίνει."""
     prm = QuadParams()
     tp = TruthParams(tau_T=0.0, tau_w=0.0, delay=0.0, kT_sag=0.0, D=np.zeros((3, 3)),
-                     sigma_p=0, sigma_R=0, sigma_v=0, wind_sigma=0)
+                     sigma_p=0, sigma_R=0, sigma_v=0, wind_sigma=0,
+                     kT_exp=0.0, vbat_rate=0.0, vbat_load=0.0)        # (η μπαταρία: χωριστό τεστ)
     sim = TruthSim(tp)
     xbar, ubar = hover_point(prm)
     sim.reset(xbar, ubar)
@@ -111,6 +112,47 @@ def test_thrust_scale_and_mass():
     expected = tp.kT0 * prm.m * prm.g / tp.m - prm.g
     assert np.isclose(a_z, expected, rtol=1e-6)
     return a_z
+
+
+def test_battery_thrust():
+    """Μπαταρία: V = V_oc0 − r_V t − R_load T,  και  kT = kT0 (V/V_ref)^n.
+    Με ίδια εντολή, όσο αδειάζει η μπαταρία η ώση πέφτει — ακριβώς όπως λέει ο τύπος."""
+    tp = TruthParams(tau_T=0.0, delay=0.0, sigma_p=0, sigma_R=0, sigma_v=0, wind_sigma=0,
+                     sigma_vbat=0.0, vbat_rate=0.01)                  # «γρήγορη» μπαταρία
+    sim = TruthSim(tp)
+    sim.reset(State(np.array([0, 0, 1.0]), np.eye(3), np.zeros(3)))
+    u = np.array([0.35, 0, 0, 0])
+    rows = []
+    for k in range(3000):                                              # 30 s
+        sim.step(u)
+        if k % 1000 == 999:
+            V = sim.vbat_true()
+            rows.append((sim.t, V, sim.T / u[0], sim.T))
+    for t, V, ratio, T in rows:
+        # η τάση σε ισορροπία:  V = V_oc − R T,  T = kT(V) u   (η ώση του βήματος = kT(V_προηγ.)·u)
+        assert abs(V - (tp.vbat_oc0 - tp.vbat_rate * t - tp.vbat_load * T)) < 2e-3
+        assert abs(ratio - tp.kT(t, V)) < 2e-3
+    assert rows[-1][2] < rows[0][2] - 0.04                             # η ώση έπεσε > 4 %
+    return rows
+
+
+def test_gusts():
+    """Ριπές 1 − cos: εμφανίζονται, έχουν το σωστό μέγιστο και κρατούν gust_dur."""
+    tp = TruthParams(wind_sigma=0.0, gust_rate=0.5, gust_amp=1.2, gust_dur=0.6)
+    sim = TruthSim(tp, seed=5)
+    sim.reset(State(np.zeros(3), np.eye(3), np.zeros(3)))
+    W = []
+    for _ in range(6000):                                              # 60 s
+        sim._update_wind()
+        W.append(np.linalg.norm(sim.wind))
+        sim.t += tp.dt
+    W = np.array(W)
+    active = W > 1e-9
+    starts = np.sum(active[1:] & ~active[:-1])
+    assert 15 <= starts <= 45, starts                                  # ~0.5/s × 60 s = 30
+    assert 1.0 < W.max() < 2.5 * tp.gust_amp                           # (μπορεί να επικαλυφθούν)
+    assert abs(np.mean(active) - tp.gust_rate * tp.gust_dur) < 0.12    # ποσοστό χρόνου με ριπή
+    return starts, W.max()
 
 
 def test_measurement_noise():
@@ -199,6 +241,11 @@ if __name__ == "__main__":
     print(f"OK  καθυστέρηση + lag: ω(20 ms) = {ws[1]:.3f},  ω(60 ms) = {ws[5]:.3f}  (θεωρία 0, 0.632)")
     a = test_thrust_scale_and_mass()
     print(f"OK  κλίμακα ώσης + μάζα: η «ονομαστική αιώρηση» δίνει a_z = {a:+.2f} m/s²")
+    rows = test_battery_thrust()
+    print(f"OK  μπαταρία: σε 30 s η τάση {rows[0][1]:.2f} -> {rows[-1][1]:.2f} V και η κλίμακα ώσης "
+          f"{rows[0][2]:.3f} -> {rows[-1][2]:.3f}  (ίδια με τον τύπο kT(V))")
+    n, wmax = test_gusts()
+    print(f"OK  ριπές: {n} ριπές σε 60 s, μέγιστη ταχύτητα {wmax:.2f} m/s")
     test_measurement_noise();          print("OK  θόρυβος μετρήσεων με τη σωστή τυπική απόκλιση")
     test_wind_statistics();            print("OK  άνεμος με τη σωστή ένταση")
     print("--- Επίδειξη: hover LQR του ονομαστικού μοντέλου πάνω στην «αλήθεια» ---")

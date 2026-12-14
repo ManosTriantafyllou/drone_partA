@@ -11,12 +11,13 @@ sysid.py — Μέρος Α, Βήμα 7 (Τεστ 4 / Sim2Sim, κομμάτι 2):
     Δ        καθυστέρηση ασυρμάτου
     τ_ω      χρονική σταθερά του rate controller
     τ_T      χρονική σταθερά της ώσης
-    kT0, sag κλίμακα ώσης και πτώση της με τον χρόνο:   kT(t) = kT0 − sag·t
+    kT(V)    κλίμακα ώσης ως προς την ΤΑΣΗ μπαταρίας:   kT(V) = kT0 + kV·(V − V_ref)
+             (βαθμονόμηση ώσης–τάσης· αν δεν υπάρχει τάση στο log: kT(t) = kT0 − sag·t)
     D        drag (διαγώνιος, στο body frame)
 
 Ιδέα: ΔΕΝ ψάχνουμε όλα μαζί. Χωρίζουμε σε δύο μικρά προβλήματα:
   (Α) ΠΕΡΙΣΤΡΟΦΗ:  εντολές ω  ->  μετρημένη αλλαγή του R        => Δ, τ_ω
-  (Β) ΜΕΤΑΦΟΡΑ:    εντολές T  ->  μετρημένη αλλαγή της v        => τ_T, kT0, sag, D
+  (Β) ΜΕΤΑΦΟΡΑ:    εντολές T, τάση V  ->  μετρημένη αλλαγή της v   => τ_T, kT0, kV, D
 Και στα δύο: για κάθε υποψήφιο τ η υπόλοιπη εκτίμηση είναι ΓΡΑΜΜΙΚΑ ελάχιστα τετράγωνα,
 οπότε κάνουμε αναζήτηση πλέγματος μόνο στα «δύσκολα» (μη γραμμικά) Δ, τ.
 
@@ -74,9 +75,10 @@ def excitation_flight(tp: TruthParams, T_flight=40.0, seed=0, freqs=(0.25, 0.18,
         return State(p, xbar.R, v)
 
     y = sim.reset(xbar)
-    ts, us, ys = [], [], [y]
+    ts, us, ys, vb = [], [], [y], []
     for k in range(N):
         t = k * dt
+        vb.append(sim.measure_vbat())             # pm.vbat τη στιγμή t_k (όπως στο log)
         u = ubar - K @ ominus(y, ref(t))
         u[0] += dT[k]
         u[1:4] += dW[k]
@@ -85,7 +87,7 @@ def excitation_flight(tp: TruthParams, T_flight=40.0, seed=0, freqs=(0.25, 0.18,
         ts.append(t)
         us.append(u)
         ys.append(y)
-    return dict(dt=dt, t=np.array(ts), u=np.array(us), y=ys)
+    return dict(dt=dt, t=np.array(ts), u=np.array(us), y=ys, vbat=np.array(vb))
 
 
 def weigh(tp: TruthParams, rng, sigma=0.0002):
@@ -105,12 +107,22 @@ class Identified:
     tau_w: float = 0.0
     tau_T: float = 0.0
     delay: float = 0.0
+    kT_V: float = 0.0          # [1/V]  κλίση της βαθμονόμησης ώσης–τάσης
+    V_ref: float = 3.8         # [V]    τάση στην οποία kT = kT0
+
+    def kT(self, t, V=None):
+        """kT(t, V) = kT0 + kV (V − V_ref) − sag·t     (V = None -> V_ref)."""
+        V = self.V_ref if V is None else V
+        return self.kT0 + self.kT_V * (V - self.V_ref) - self.kT_sag * t
 
     def as_truth_params(self, dt=0.01, substeps=10):
-        """Το ΑΝΑΓΝΩΡΙΣΜΕΝΟ μοντέλο ως «προσομοιωτής χωρίς θόρυβο/άνεμο» (για rollouts)."""
-        return TruthParams(m=self.m, kT0=self.kT0, kT_sag=self.kT_sag, D=self.D.copy(),
+        """Το ΑΝΑΓΝΩΡΙΣΜΕΝΟ μοντέλο ως «προσομοιωτής χωρίς θόρυβο/άνεμο» (για rollouts).
+        Η τάση V δίνεται απ' έξω (sim.vbat_override = μετρημένη τάση)· αλλιώς V = V_ref."""
+        return TruthParams(m=self.m, kT0=self.kT0, kT_sag=self.kT_sag, kT_exp=0.0, kT_V=self.kT_V,
+                           V_ref=self.V_ref, vbat_oc0=self.V_ref, vbat_rate=0.0, vbat_load=0.0,
+                           sigma_vbat=0.0, D=self.D.copy(),
                            tau_w=self.tau_w, tau_T=self.tau_T, delay=self.delay,
-                           sigma_p=0.0, sigma_R=0.0, sigma_v=0.0, wind_sigma=0.0,
+                           sigma_p=0.0, sigma_R=0.0, sigma_v=0.0, wind_sigma=0.0, gust_rate=0.0,
                            dt=dt, substeps=substeps)
 
 
@@ -190,23 +202,49 @@ def identify_rates(log, delays=np.arange(0.0, 0.0405, 0.001), taus=np.arange(0.0
 
 
 # -----------------------------------------------------------------------------
-# 2.3 (Β) Μεταφορά:  τ_T, kT0, sag, D
+# 2.3 (Β) Μεταφορά:  τ_T, kT0, kV, D      (βαθμονόμηση ώσης ως προς την τάση μπαταρίας)
 #
-#   m v̇ = m g + kT(t) T_f(t) R e3 − R D Rᵀ v,      T_f = lag(καθυστερημένη T_cmd; τ_T)
+#   m v̇ = m g + kT(V) T_f(t) R e3 − R D Rᵀ v,      T_f = lag(καθυστερημένη T_cmd; τ_T)
+#   kT(V) = kT0 + kV (V − V_ref),   V = μετρημένη pm.vbat (λίγο εξομαλυμένη)
 #   Ολοκληρώνουμε σε παράθυρα n βημάτων (0.1 s) για να «σβήσει» ο θόρυβος της v:
-#     v_{k+n} − v_k − n dt g  =  (kT0/m) Σ T_f R e3 dt  −  (sag/m) Σ t T_f R e3 dt
+#     v_{k+n} − v_k − n dt g  =  (kT0/m) Σ T_f R e3 dt  +  (kV/m) Σ (V − V_ref) T_f R e3 dt
 #                               − Σ_i (D_ii/m) Σ r_i (r_iᵀ v) dt
-#   ΓΡΑΜΜΙΚΟ στα θ = [kT0/m, sag/m, D11/m, D22/m, D33/m] για δοσμένο τ_T  -> ελάχιστα τετράγωνα.
+#   ΓΡΑΜΜΙΚΟ στα θ = [kT0/m, kV/m, D11/m, D22/m, D33/m] για δοσμένο τ_T  -> ελάχιστα τετράγωνα.
 #   (r_i = i-οστή στήλη του R = ο i-οστός άξονας του drone.)
+#   Η τάση αλλάζει για ΔΥΟ λόγους: αδειάζει με τον χρόνο ΚΑΙ «βουλιάζει» όταν ζητάμε ώση,
+#   οπότε το kT(V) εξηγεί περισσότερα από το παλιό kT(t) = kT0 − sag·t.
+#   Αν το log δεν έχει τάση (ή kT_model="t"): η 2η στήλη γίνεται −Σ t T_f R e3 dt  -> sag.
 # -----------------------------------------------------------------------------
-def identify_translation(log, m_scale, delay, taus=np.arange(0.005, 0.0801, 0.001), n=10):
+def smooth_vbat(v, n=100):
+    """Κινητός μέσος όρος 1 s στην τάση: κρατάμε την «αργή» κατάσταση της μπαταρίας.
+    (Το γρήγορο «βύθισμα» της τάσης σε κάθε απότομη εντολή ώσης, αν μπει στον παλινδρομητή,
+    μπερδεύεται με το lag τ_T και το μεροληπτεί — το είδαμε στην προσομοίωση.)"""
+    v = np.asarray(v, float)
+    if len(v) < n:
+        return v.copy()
+    k = np.ones(n) / n
+    pad = np.r_[np.full(n // 2, v[0]), v, np.full(n - 1 - n // 2, v[-1])]
+    return np.convolve(pad, k, mode="valid")
+
+
+def identify_translation(log, m_scale, delay, taus=np.arange(0.005, 0.0801, 0.001), n=10,
+                         kT_model="auto"):
     u, y, dt = log["u"], log["y"], log["dt"]
     N = len(u)
+    vb = log.get("vbat")
+    use_V = (kT_model == "V" or kT_model == "auto") and vb is not None and len(vb) >= N \
+        and np.all(np.isfinite(vb[:N])) and np.ptp(vb[:N]) > 0.02
+    if use_V:
+        Vs = smooth_vbat(vb[:N])
+        V_ref = float(np.round(np.median(Vs), 2))
+        col2 = Vs - V_ref                                         # (V − V_ref) σε κάθε βήμα
+    else:
+        V_ref = 3.8
+        col2 = -(np.arange(N) + 0.5) * dt                         # −t  (παλιό μοντέλο: sag)
     g_w = np.array([0.0, 0.0, -9.81])
     Rs = np.array([yy.R for yy in y])                              # (N+1, 3, 3)
     vs = np.array([yy.v for yy in y])                              # (N+1, 3)
     b = 0.5 * (Rs[:-1, :, 2] + Rs[1:, :, 2])                       # R e3 στο μέσο του βήματος
-    tmid = (np.arange(N) + 0.5) * dt
     # drag: r_i (r_iᵀ v), μέσος όρος άκρων
     Dreg = np.zeros((N, 3, 3))                                     # [βήμα, άξονας κόσμου, i]
     for i in range(3):
@@ -226,7 +264,7 @@ def identify_translation(log, m_scale, delay, taus=np.arange(0.005, 0.0801, 0.00
     for j in range(len(taus)):
         F = I[j, :, 0]                                               # ∫ T_f dt σε κάθε βήμα
         P1 = win(F[:, None] * b)                                     # (W, 3)
-        P2 = win(-(tmid * F)[:, None] * b)
+        P2 = win((col2 * F)[:, None] * b)
         A = np.concatenate([P1[..., None], P2[..., None], PhiD], axis=2)   # (W, 3, 5)
         A2, Y2 = A.reshape(-1, 5), Y.reshape(-1)
         th, *_ = np.linalg.lstsq(A2, Y2, rcond=None)
@@ -235,19 +273,26 @@ def identify_translation(log, m_scale, delay, taus=np.arange(0.005, 0.0801, 0.00
     # τελική λύση στο εκλεπτυσμένο τ_T
     _, I = lag_response(u[:, 0:1], dt, delay, [tau_T])
     F = I[0, :, 0]
-    A = np.concatenate([win(F[:, None] * b)[..., None], win(-(tmid * F)[:, None] * b)[..., None],
+    A = np.concatenate([win(F[:, None] * b)[..., None], win((col2 * F)[:, None] * b)[..., None],
                         PhiD], axis=2)
     th, *_ = np.linalg.lstsq(A.reshape(-1, 5), Y.reshape(-1), rcond=None)
-    return dict(tau_T=tau_T, kT0=th[0] * m_scale, kT_sag=th[1] * m_scale,
-                D=np.diag(th[2:5] * m_scale), Js=Js, taus=taus)
+    out = dict(tau_T=tau_T, kT0=th[0] * m_scale, D=np.diag(th[2:5] * m_scale), Js=Js, taus=taus,
+               V_ref=V_ref, kT_model="V" if use_V else "t")
+    if use_V:
+        out.update(kT_V=th[1] * m_scale, kT_sag=0.0)
+    else:
+        out.update(kT_V=0.0, kT_sag=th[1] * m_scale)
+    return out
 
 
-def identify(log, m_scale):
-    """Όλη η αναγνώριση: πρώτα (Α) περιστροφή -> Δ, μετά (Β) μεταφορά με το ίδιο Δ."""
+def identify(log, m_scale, kT_model="auto"):
+    """Όλη η αναγνώριση: πρώτα (Α) περιστροφή -> Δ, μετά (Β) μεταφορά με το ίδιο Δ.
+    kT_model: "auto" (τάση αν υπάρχει στο log), "V" ή "t"."""
     rot = identify_rates(log)
-    tr = identify_translation(log, m_scale, rot["delay"])
+    tr = identify_translation(log, m_scale, rot["delay"], kT_model=kT_model)
     return Identified(m=m_scale, kT0=tr["kT0"], kT_sag=tr["kT_sag"], D=tr["D"],
-                      tau_w=rot["tau_w"], tau_T=tr["tau_T"], delay=rot["delay"])
+                      tau_w=rot["tau_w"], tau_T=tr["tau_T"], delay=rot["delay"],
+                      kT_V=tr["kT_V"], V_ref=tr["V_ref"])
 
 
 # =============================================================================
@@ -268,10 +313,14 @@ def rollout(log, ident: Identified, k0, H=50):
     Xw, _ = lag_response(u[:k0 + 1, 1:4], dt, ident.delay, [ident.tau_w])
     XT, _ = lag_response(u[:k0 + 1, 0:1], dt, ident.delay, [ident.tau_T])
     sim = TruthSim(tp_id)
+    vb = log.get("vbat")
+    if vb is not None and len(vb) >= len(u) and np.all(np.isfinite(vb[:len(u)])):
+        Vs = smooth_vbat(vb[:len(u)])
+        sim.vbat_override = lambda t: Vs[min(max(int(round(t / dt)), 0), len(Vs) - 1)]
     sim.reset(y[k0])
     sim.t = k0 * dt
     sim.w = Xw[0, k0].copy()
-    sim.T = tp_id.kT(sim.t) * XT[0, k0, 0]
+    sim.T = sim.kT_now(sim.t) * XT[0, k0, 0]
     sim.history = [(j * dt, u[j]) for j in range(max(0, k0 - 6), k0)]   # εντολές «στον αέρα»
     prm = QuadParams()
     x = y[k0]
@@ -296,11 +345,69 @@ def rollout_errors(log, ident: Identified, H=50, every=100):
     return np.sqrt(np.mean(np.square(e_id))), np.sqrt(np.mean(np.square(e_nom)))
 
 
-def kT_curve_error(ident: Identified, tp: TruthParams, T_flight):
-    """Μέγιστο σχετικό σφάλμα της kT(t) σε όλη τη διάρκεια της πτήσης (μόνο για βαθμολόγηση)."""
-    t = np.linspace(0, T_flight, 50)
-    est, tru = ident.kT0 - ident.kT_sag * t, tp.kT0 - tp.kT_sag * t
-    return np.max(np.abs(est - tru) / tru)
+def kT_curve_error(ident: Identified, tp: TruthParams, log):
+    """Μέγιστο σχετικό σφάλμα της κλίμακας ώσης σε όλη την πτήση (μόνο για βαθμολόγηση):
+    εκτίμηση kT(t, V) vs αλήθεια kT(t, V), στις τάσεις που είδε η πτήση.
+    log: το log της πτήσης (με t, vbat) — ή απλώς διάρκεια T_flight [s] (τότε V = V_ref)."""
+    if isinstance(log, dict):
+        t = np.asarray(log["t"], float)
+        V = smooth_vbat(log["vbat"]) if log.get("vbat") is not None else np.full(len(t), tp.V_ref)
+    else:
+        t = np.linspace(0, float(log), 50)
+        V = np.full(len(t), tp.V_ref)
+    est = np.array([ident.kT(tt, vv) for tt, vv in zip(t, V)])
+    tru = np.array([tp.kT(tt, vv) for tt, vv in zip(t, V)])
+    return float(np.max(np.abs(est - tru) / tru))
+
+
+def calibrate_kT_V(logs, ident: Identified, win_s=1.0):
+    """
+    ΒΑΘΜΟΝΟΜΗΣΗ ΩΣΗΣ–ΤΑΣΗΣ από ΠΟΛΛΕΣ πτήσεις (π.χ. με γεμάτη, μισή και χαμηλή μπαταρία).
+    Μέσα σε μία πτήση 40 s η τάση αλλάζει λίγο (~0.1 V), άρα η ΚΛΙΣΗ dkT/dV βγαίνει αβέβαιη·
+    με πτήσεις σε διαφορετικά επίπεδα μπαταρίας το εύρος γίνεται ~0.4 V και η κλίση «κάθεται».
+    Κρατάμε τα m, D, τ_T, Δ του ident· σε κάθε παράθυρο win_s παίρνουμε ένα σημείο (V, kT)
+    (kT_points) και κάνουμε ευθεία ελαχίστων τετραγώνων  kT = kT0 + kV (V − V_ref).
+    Επιστρέφει (νέο Identified, V σημείων, kT σημείων).
+    """
+    from dataclasses import replace as _replace
+    Vs, ks = [], []
+    for lg in logs:
+        V, k = kT_points(lg, ident, win_s)
+        Vs.append(V)
+        ks.append(k)
+    V, k = np.concatenate(Vs), np.concatenate(ks)
+    V_ref = float(np.round(np.median(V), 2))
+    A = np.column_stack([np.ones_like(V), V - V_ref])
+    (kT0, kV), *_ = np.linalg.lstsq(A, k, rcond=None)
+    return _replace(ident, kT0=float(kT0), kT_V=float(kV), V_ref=V_ref, kT_sag=0.0), V, k
+
+
+def kT_points(log, ident: Identified, win_s=1.0):
+    """«Μετρημένα» σημεία βαθμονόμησης (V, kT) για το γράφημα kT–V:
+    σε κάθε παράθυρο win_s λύνουμε την κατακόρυφη εξίσωση για ΕΝΑ kT (με τα υπόλοιπα
+    αναγνωρισμένα: m, D, τ_T, Δ) και το βάζουμε απέναντι στη μέση τάση του παραθύρου."""
+    u, y, dt = log["u"], log["y"], log["dt"]
+    N = len(u)
+    vb = log.get("vbat")
+    if vb is None or len(vb) < N:
+        return np.zeros(0), np.zeros(0)
+    Vs = smooth_vbat(vb[:N])
+    Rs = np.array([yy.R for yy in y])
+    vs = np.array([yy.v for yy in y])
+    b = 0.5 * (Rs[:-1, :, 2] + Rs[1:, :, 2])
+    _, I = lag_response(u[:, 0:1], dt, ident.delay, [ident.tau_T])
+    F = I[0, :, 0]
+    g_w = np.array([0.0, 0.0, -9.81])
+    drag = np.array([-(Rs[k] @ ident.D @ Rs[k].T @ vs[k]) / ident.m * dt for k in range(N)])
+    n = max(int(round(win_s / dt)), 5)
+    Vp, kp = [], []
+    for a in range(0, N - n, n):
+        sl = slice(a, a + n)
+        lhs = vs[a + n] - vs[a] - n * dt * g_w - drag[sl].sum(axis=0)
+        reg = (F[sl, None] * b[sl]).sum(axis=0) / ident.m
+        kp.append(float(lhs @ reg / (reg @ reg)))
+        Vp.append(float(Vs[sl].mean()))
+    return np.array(Vp), np.array(kp)
 
 
 def report(ident: Identified, tp: TruthParams = None):
@@ -308,8 +415,11 @@ def report(ident: Identified, tp: TruthParams = None):
     rows = [("Δ  [ms]", 1e3 * ident.delay, None if tp is None else 1e3 * tp.delay),
             ("τ_ω [ms]", 1e3 * ident.tau_w, None if tp is None else 1e3 * tp.tau_w),
             ("τ_T [ms]", 1e3 * ident.tau_T, None if tp is None else 1e3 * tp.tau_T),
-            ("kT0", ident.kT0, None if tp is None else tp.kT0),
-            ("sag [1/s]×1e4", 1e4 * ident.kT_sag, None if tp is None else 1e4 * tp.kT_sag),
+            (f"kT(V={ident.V_ref:.2f} V)", ident.kT(0.0, ident.V_ref),
+             None if tp is None else tp.kT(0.0, ident.V_ref)),
+            ("dkT/dV [1/V]", ident.kT_V,
+             None if tp is None else tp.kT0 * tp.kT_exp / tp.V_ref ** tp.kT_exp * ident.V_ref ** (tp.kT_exp - 1)
+             + tp.kT_V),
             ("D_xx [kg/s]×1e3", 1e3 * ident.D[0, 0], None if tp is None else 1e3 * tp.D[0, 0]),
             ("D_yy [kg/s]×1e3", 1e3 * ident.D[1, 1], None if tp is None else 1e3 * tp.D[1, 1]),
             ("D_zz [kg/s]×1e3", 1e3 * ident.D[2, 2], None if tp is None else 1e3 * tp.D[2, 2]),

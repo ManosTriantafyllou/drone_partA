@@ -6,7 +6,8 @@ closed_loop.py — Μέρος Α, Βήματα 8–9 (Τεστ 4 / Sim2Sim, κο
 
   1. Σχεδιασμός LQR με τα αναγνωρισμένα m, D           (A, B από το model.py, όπως πριν)
   2. Σωστή ώση:   ο LQR δίνει την ώση που ΘΕΛΟΥΜΕ σε Newton, T_des.
-                  Στέλνουμε  T_cmd = T_des / kT(t),   ώστε  kT · T_cmd = T_des.
+                  Στέλνουμε  T_cmd = T_des / kT(V),   ώστε  kT · T_cmd = T_des.
+                  V = μετρημένη τάση μπαταρίας (pm.vbat), φιλτραρισμένη — set_vbat(V) κάθε βήμα.
                   Στην αιώρηση: T_cmd = m g / kT      (αυτό διορθώνει την «πτώση» του βήματος 6)
   3. Αντιστάθμιση καθυστέρησης (εκφώνηση §3.3: «one-step forward prediction»):
                   η εντολή που υπολογίζουμε ΤΩΡΑ φτάνει στο drone σε Δ ≈ 20 ms.
@@ -60,7 +61,7 @@ class IdentifiedHoverLQR:
     u = controller(t, y):
         x̂  = πρόβλεψη της κατάστασης τη στιγμή που θα φτάσει η εντολή   (αν compensate)
         u_N = [m g, 0, 0, 0] − K (x̂ ⊖ x_ref(t))       -> ώση σε N + ω
-        T_cmd = u_N[0] / kT(t)                          -> «μετάφραση» για το drone
+        T_cmd = u_N[0] / kT(t, V)                       -> «μετάφραση» για το drone (V = τάση μπαταρίας)
     """
 
     def __init__(self, ident: Identified, ref, compensate=True, dt=0.01, max_pos_err=None):
@@ -80,9 +81,22 @@ class IdentifiedHoverLQR:
         self.sent = deque(maxlen=8)                                          # (χρόνος, εντολή)
         self.n_pred = int(np.floor(ident.delay / dt + 1e-9))
         self.pred = TruthSim(ident.as_truth_params(dt=dt, substeps=2))
+        self.vbat_f = None                                                   # φιλτραρισμένη τάση [V]
+        self.vbat_tau = 0.5                                                  # [s] (όπως το SysID: «αργή» τάση)
+        self.pred.vbat_override = lambda t: self.vbat_f if self.vbat_f is not None else ident.V_ref
+
+    def set_vbat(self, v):
+        """Η μετρημένη τάση μπαταρίας (pm.vbat) — ο βρόχος πτήσης την καλεί σε κάθε βήμα."""
+        if v is None or not np.isfinite(v) or v <= 0:
+            return
+        if self.vbat_f is None:
+            self.vbat_f = float(v)
+        else:
+            a = self.dt / (self.vbat_tau + self.dt)
+            self.vbat_f += a * (float(v) - self.vbat_f)
 
     def kT(self, t):
-        return self.id.kT0 - self.id.kT_sag * t
+        return self.id.kT(t, self.vbat_f)
 
     def predict(self, t, y):
         """x̂(t + Δ): από τη μέτρηση y(t), με τις εντολές που είναι ήδη «στον αέρα»."""
@@ -178,6 +192,8 @@ def run_scenario(tp: TruthParams, controller, ref, T_sim=6.0, seed=21, kick=None
         t = k * tp.dt
         if kick is not None and abs(t - kick[0]) < 1e-9:
             sim.v = sim.v + np.asarray(kick[1])
+        if hasattr(controller, "set_vbat"):
+            controller.set_vbat(sim.measure_vbat())
         u = controller(t, y)
         y = sim.step(u)
         xs.append(sim.x)

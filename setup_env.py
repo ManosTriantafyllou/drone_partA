@@ -12,7 +12,9 @@ setup_env.py — στήνει το περιβάλλον Python για το proje
        numpy, scipy, matplotlib, pytest
   3. Ελέγχει ότι όλα «φορτώνουν» και ψάχνει για Crazyradio στο USB.
 
-Μετά: στο VS Code διαλέξτε τον interpreter  .venv  (κάτω δεξιά, εκεί που γράφει την έκδοση Python).
+Μετά: στο VS Code ανοίξτε τον φάκελο drone_partA (File -> Open Folder) και διαλέξτε τον interpreter
+       .venv  (κάτω δεξιά, εκεί που γράφει την έκδοση Python).
+Windows: για το Crazyradio χρειάζεται και USB driver (Zadig) — δείτε τις οδηγίες της Bitcraze.
 """
 import os
 import subprocess
@@ -21,7 +23,7 @@ import venv
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VENV = os.path.join(HERE, ".venv")
-PY = os.path.join(VENV, "Scripts" if os.name == "nt" else "bin", "python")
+PY = os.path.join(VENV, "Scripts", "python.exe") if os.name == "nt" else os.path.join(VENV, "bin", "python")
 PACKAGES = ["cflib", "cfclient", "numpy", "scipy", "matplotlib", "pytest"]
 
 
@@ -59,6 +61,8 @@ print("  Crazyflie που βρέθηκαν:", [f[0] for f in found] if found els
     run([PY, "-c", check])
     print("\nΈτοιμο. Στο VS Code: κάνε κλικ στην έκδοση Python κάτω δεξιά και διάλεξε το '.venv'.")
     print("Το γραφικό εργαλείο ανοίγει με:", os.path.join(os.path.dirname(PY), "cfclient"))
+    if os.name == "nt":
+        print("Windows: αν δεν βρίσκεται το Crazyradio, εγκαταστήστε τον USB driver με το Zadig.")
 
 
 if __name__ == "__main__":

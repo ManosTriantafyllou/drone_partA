@@ -74,7 +74,7 @@ class FakeFirmware:
         return {"stateEstimate.x": y.p[0], "stateEstimate.y": y.p[1], "stateEstimate.z": y.p[2],
                 "stateEstimate.vx": y.v[0], "stateEstimate.vy": y.v[1], "stateEstimate.vz": y.v[2],
                 "stateEstimate.qw": q[0], "stateEstimate.qx": q[1], "stateEstimate.qy": q[2],
-                "stateEstimate.qz": q[3], "pm.vbat": 4.0}
+                "stateEstimate.qz": q[3], "pm.vbat": self.sim.measure_vbat()}
 
 
 FW = None
