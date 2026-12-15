@@ -188,7 +188,7 @@ def _parabola_refine(xs, J):
 #   Πρόβλεψη:    ẑ_k(Δ, τ) = ∫ ω dt  στο [t_k, t_k+1)     (ω = lag(καθυστερημένες εντολές))
 #   Κόστος:      J(Δ, τ) = Σ_k ‖z_k − ẑ_k‖²       -> πλέγμα σε Δ (1 ms) × τ (1 ms), παραβολή
 # -----------------------------------------------------------------------------
-def identify_rates(log, delays=np.arange(0.0, 0.0405, 0.001), taus=np.arange(0.005, 0.1001, 0.001)):
+def identify_rates(log, delays=np.arange(0.0, 0.0805, 0.001), taus=np.arange(0.005, 0.1001, 0.001)):
     u, y, dt = log["u"], log["y"], log["dt"]
     z = np.array([Log(y[k].R.T @ y[k + 1].R) for k in range(len(u))])      # (N, 3)
     J = np.zeros((len(delays), len(taus)))

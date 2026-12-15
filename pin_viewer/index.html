@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="el">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crazyflie σε Pinocchio: 3D προσομοίωση</title>
+<meta name="claude:search" content="Interactive 3D replay of a Crazyflie quadrotor simulated as a full 6-DoF rigid body with the Pinocchio library, flown inside a Lighthouse cage by an LQR controller built from a system-identified thrust and body-rate model. The viewer picks a scenario (recovery, position step, circle, gusts), plays or scrubs the flight, and compares it with a ghost drone flown without identification. Plots of position error, tilt and the four motor thrusts follow the playhead.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffe3dc,#1c1512);--ink:light-dark(#1a1817,#f3e9e4);--mute:light-dark(#5f5450,#b9aaa3);--teal:light-dark(#0d7680,#3fb3bd);--claret:light-dark(#990f3d,#e0577f);--panel:light-dark(#fff3ef,#261d19);--line:light-dark(#e8c6bc,#40322c);--view:light-dark(#f7d3c9,#120d0b)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Libre Franklin",system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:1240px;margin:0 auto;padding:0 18px}
+h1,h2{font-weight:800;line-height:1.05;margin:0}
+h2{font-size:clamp(24px,3vw,32px);margin:0 0 12px}
+button{font:inherit;color:inherit}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{padding:28px 0 14px}
+header h1{font-size:clamp(30px,4.6vw,48px);max-width:24ch}
+header p{max-width:70ch;margin:12px 0 0;color:var(--mute)}
+.kf{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:12px;margin-top:20px}
+.kf div{border-top:3px solid var(--ink);padding-top:8px}
+.kf b{display:block;font-size:30px;line-height:1.1}
+.kf b i{font-style:normal;color:var(--teal)}
+.kf span{font-size:14px;color:var(--mute)}
+</style>
+<header class="wrap">
+  <h1>Ο LQR του Model 2 κρατά ένα πλήρες 6-DoF Crazyflie στο ~1&nbsp;cm. Χωρίς SysID μένει ~7&nbsp;cm χαμηλότερα.</h1>
+  <p>Το drone προσομοιώνεται στο Pinocchio ως στερεό σώμα με αδράνεια, 4 κινητήρες και onboard ελεγκτή ρυθμού στα 500 Hz (φυσική του Model 1). Ο δικός μας ελεγκτής δεν τα ξέρει αυτά: βλέπει μόνο θορυβώδη Lighthouse, στέλνει (T, ω) στα 100 Hz με 20 ms καθυστέρηση και χρησιμοποιεί ό,τι βρήκε η SysID από μια πτήση διέγερσης 40 s.</p>
+  <div class="kf" id="kf"></div>
+</header>
+
+<style>
+.stage{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:16px;align-items:start}
+@media(max-width:860px){.stage{grid-template-columns:minmax(0,1fr)}}
+#view{position:relative;height:min(62vh,560px);min-height:340px;background:var(--view);border-radius:6px;overflow:hidden;touch-action:none}
+#view canvas{display:block}
+#load{position:absolute;inset:0;display:grid;place-items:center;color:var(--mute)}
+.tag{position:absolute;left:10px;bottom:8px;font-size:13px;color:var(--mute);pointer-events:none}
+.legend{position:absolute;right:10px;top:8px;font-size:13px;display:grid;gap:2px;pointer-events:none}
+.legend i{display:inline-block;width:18px;height:3px;vertical-align:middle;margin-right:6px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+.bar button,.tabs button{min-height:44px;padding:0 14px;border:1.5px solid var(--ink);background:transparent;border-radius:4px;cursor:pointer}
+.bar button[aria-pressed=true],.tabs button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+#seek{flex:1 1 200px;accent-color:var(--teal);height:44px}
+#clock{font-variant-numeric:tabular-nums;min-width:7ch;text-align:right}
+.side{background:var(--panel);border-radius:6px;padding:16px}
+.tabs{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+.tabs button{text-align:left;line-height:1.2;padding:8px 12px}
+#desc{margin:14px 0 10px;font-size:15px}
+.m{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,1fr);gap:4px 12px;font-size:15px;font-variant-numeric:tabular-nums}
+.m .h{font-size:13px;color:var(--mute)}
+.m .a{color:var(--teal);font-weight:600}.m .b{color:var(--claret)}
+.live{margin-top:14px;border-top:1px solid var(--line);padding-top:10px;font-size:14px;display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 12px;font-variant-numeric:tabular-nums}
+.motors{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:10px;align-items:end;height:90px}
+.motors div{display:flex;flex-direction:column;justify-content:flex-end;height:100%;font-size:12px;text-align:center;color:var(--mute)}
+.motors span{display:block;background:var(--teal);border-radius:2px 2px 0 0;margin-bottom:3px}
+</style>
+<section class="wrap stage">
+  <div>
+    <div id="view"><div id="load">Φόρτωση δεδομένων…</div>
+      <div class="legend"><span><i style="background:var(--teal)"></i>με SysID</span><span><i style="background:var(--claret)"></i>ονομαστικός (φάντασμα)</span><span><i style="background:var(--ink);height:1px"></i>στόχος</span></div>
+      <div class="tag">drone σε κλίμακα ×3 · σύρε για περιστροφή, ρόδα για zoom</div>
+    </div>
+    <div class="bar">
+      <button id="play" aria-pressed="false">▶ Αναπαραγωγή</button>
+      <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Χρόνος">
+      <span id="clock">0.00 s</span>
+    </div>
+    <div class="bar">
+      <button data-sp="0.25" aria-pressed="false">0.25×</button>
+      <button data-sp="0.5" aria-pressed="false">0.5×</button>
+      <button data-sp="1" aria-pressed="true">1×</button>
+      <button id="ghost" aria-pressed="true">Φάντασμα</button>
+      <button id="follow" aria-pressed="false">Κάμερα στο drone</button>
+    </div>
+  </div>
+  <aside class="side">
+    <div class="tabs" id="tabs"></div>
+    <p id="desc"></p>
+    <div class="m" id="met"></div>
+    <div class="live" id="live"></div>
+    <div class="motors" id="motors"></div>
+  </aside>
+</section>
+
+<style>
+.plots{margin-top:28px}
+.plots h2{margin-bottom:4px}
+.plots p{margin:0 0 12px;color:var(--mute);max-width:70ch}
+.pl{position:relative;margin-bottom:14px}
+.pl b{font-size:14px;font-weight:600}
+.pl canvas{width:100%;height:150px;display:block;cursor:crosshair}
+</style>
+<section class="wrap plots">
+  <h2>Η πτήση σε τρία γραφήματα</h2>
+  <p>Κάνε κλικ σε οποιοδήποτε γράφημα για να πας σε εκείνη τη στιγμή. Η κάθετη γραμμή είναι η θέση της αναπαραγωγής.</p>
+  <div class="pl"><b>Σφάλμα θέσης ‖p − p_ref‖ [cm]</b><canvas id="c_err"></canvas></div>
+  <div class="pl"><b>Κλίση arccos(R₃₃) [°]</b><canvas id="c_tilt"></canvas></div>
+  <div class="pl"><b>Ώση κινητήρων f₁…f₄ [N] (διακεκομμένη: mg/4)</b><canvas id="c_f"></canvas></div>
+</section>
+
+<style>
+.idt{margin-top:28px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px}
+@media(max-width:860px){.idt{grid-template-columns:minmax(0,1fr)}}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line)}
+th{font-size:13px;color:var(--mute);font-weight:600}
+td.v{color:var(--teal);font-weight:600}
+.idt p{margin:0 0 12px}
+ol{margin:0;padding-left:20px}ol li{margin-bottom:8px}
+footer{padding:28px 0 40px;color:var(--mute);font-size:14px}
+</style>
+<section class="wrap idt">
+  <div>
+    <h2>Η SysID βρίσκει ένα ισοδύναμο Model 2, όχι τη «φυσική»</h2>
+    <p>Το Pinocchio drone δεν έχει ούτε τ_ω ούτε ενιαία καθυστέρηση. Έχει ελεγκτή ρυθμού 2ης τάξης και lag κινητήρων. Η SysID τα «χωράει» σε καθυστέρηση + lag 1ης τάξης. Η συνολική υστέρηση (≈ 45–60 ms) βγαίνει σωστή, γι' αυτό η πρόβλεψη δουλεύει.</p>
+    <table class="stack"><thead><tr><th>Παράμετρος</th><th>SysID</th><th>Pinocchio (αλήθεια)</th></tr></thead><tbody id="idtab"></tbody></table>
+  </div>
+  <div>
+    <h2>Πώς στήθηκε</h2>
+    <ol>
+      <li><b>Φυτό:</b> <code>pin_sim.py</code>, free-flyer με <code>pinocchio.aba</code> (Newton–Euler: βαρύτητα, Coriolis, ω×Iω), ολοκλήρωση στο SE(3) με <code>pin.integrate</code>, βήμα 1 ms.</li>
+      <li><b>Firmware:</b> ελεγκτής ρυθμού τ = I·Kω(ω_cmd − ω) + ω×Iω στα 500 Hz, mixer με τον πίνακα κατανομής (εξ. 4), όρια 0 ≤ fᵢ ≤ 0.16 N.</li>
+      <li><b>Διαταραχές:</b> ίδιες με τον truth_sim: μπαταρία/kT(V), drag, άνεμος, ριπές, θόρυβος Lighthouse, 20 ms ασύρματο.</li>
+      <li><b>SysID:</b> πτήση διέγερσης 40 s και <code>sysid.identify</code> χωρίς καμία αλλαγή.</li>
+      <li><b>Ελεγκτής:</b> <code>IdentifiedHoverLQR</code> (Model 2, N = 9) με πρόβλεψη καθυστέρησης. Το φάντασμα είναι ο <code>NominalHoverLQR</code> (m = 32 g, kT = 1, χωρίς πρόβλεψη).</li>
+    </ol>
+  </div>
+</section>
+<footer class="wrap">Αρχεία: pin_sim.py, pin_demo.py (drone_partA). Οι τιμές αδράνειας, βραχίονα και κ είναι προσεγγιστικές δημοσιευμένες τιμές Crazyflie 2.x, όχι μετρήσεις.</footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+{
+const $ = s => document.querySelector(s);
+const BS = [[-1.739,2.049,2.117],[1.675,2.087,2.108],[1.712,-1.771,2.111],[-1.710,-1.806,2.108]];
+const LO = [-1.739,-1.806,0], HI = [1.712,2.087,2.108], MG = 0.4;
+const SC = 3, ARM = 0.046/Math.SQRT2;
+const MP = [[ARM,-ARM],[-ARM,-ARM],[-ARM,ARM],[ARM,ARM]];   // κινητήρες 1..4 (x, y)
+let D = null, S = null, si = 0, t = 0, playing = false, speed = 1, ghostOn = true, follow = false, last = 0;
+
+const probe = document.createElement('i'); probe.style.display = 'none'; document.body.appendChild(probe);
+const css = n => { probe.style.color = `var(${n})`; return getComputedStyle(probe).color; };   // light-dark() -> rgb()
+const col = n => new THREE.Color(css(n));
+
+// ---------------- three.js σκηνή ----------------
+const view = $('#view');
+const renderer = new THREE.WebGLRenderer({antialias:true, alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+view.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const cam = new THREE.PerspectiveCamera(45, 1, 0.01, 50);
+cam.position.set(2.1, 1.7, 2.3);
+const ctl = new THREE.OrbitControls(cam, renderer.domElement);
+ctl.target.set(0, 1, 0); ctl.enableDamping = true;
+const root = new THREE.Group(); root.rotation.x = -Math.PI/2; scene.add(root);   // z-up -> y-up
+scene.add(new THREE.HemisphereLight(0xffffff, 0x886655, 0.9));
+const sun = new THREE.DirectionalLight(0xffffff, 0.7); sun.position.set(2, 5, 3); scene.add(sun);
+
+const mats = {};
+function mat(key, opts = {}) { return mats[key] = mats[key] || new THREE.MeshStandardMaterial({roughness:.6, ...opts}); }
+const lineMats = [];
+function box(lo, hi, key, op) {
+  const g = new THREE.BoxGeometry(hi[0]-lo[0], hi[1]-lo[1], hi[2]-lo[2]);
+  const l = new THREE.LineSegments(new THREE.EdgesGeometry(g), new THREE.LineBasicMaterial({transparent:true, opacity:op}));
+  l.position.set((lo[0]+hi[0])/2, (lo[1]+hi[1])/2, (lo[2]+hi[2])/2); l.userData.c = key; lineMats.push(l.material); l.material.userData.c = key;
+  root.add(l); return l;
+}
+box(LO, HI, '--ink', .55);
+box([LO[0]+MG, LO[1]+MG, 0], [HI[0]-MG, HI[1]-MG, HI[2]-MG], '--claret', .45);
+const grid = new THREE.GridHelper(4, 16); grid.rotation.x = Math.PI/2; grid.position.set((LO[0]+HI[0])/2, (LO[1]+HI[1])/2, 0);
+grid.material.transparent = true; grid.material.opacity = .35; grid.material.userData.c = '--mute'; lineMats.push(grid.material); root.add(grid);
+for (const b of BS) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(.08,.08,.08), mat('bs', {color:0x333333}));
+  m.position.set(...b); root.add(m);
+}
+
+function makeDrone(key, opacity) {
+  const g = new THREE.Group();
+  const m = mat(key + 'b', {color:0x222222, transparent:opacity<1, opacity});
+  const arm1 = new THREE.Mesh(new THREE.BoxGeometry(2*0.046, .006, .004), m); arm1.rotation.z = Math.PI/4;
+  const arm2 = arm1.clone(); arm2.rotation.z = -Math.PI/4;
+  const body = new THREE.Mesh(new THREE.BoxGeometry(.03,.03,.01), mat(key, {transparent:opacity<1, opacity}));
+  g.add(arm1, arm2, body);
+  g.userData.props = []; g.userData.mot = [];
+  MP.forEach(([x,y], i) => {
+    const mm = new THREE.Mesh(new THREE.CylinderGeometry(.005,.005,.012,10), mat(key+'m'+i, {color:0x444444, transparent:opacity<1, opacity}));
+    mm.rotation.x = Math.PI/2; mm.position.set(x, y, .004);
+    const pr = new THREE.Mesh(new THREE.BoxGeometry(.045,.005,.001), mat(key+'p', {color:0x666666, transparent:true, opacity:.75*opacity}));
+    pr.position.set(x, y, .011);
+    g.add(mm, pr); g.userData.props.push(pr); g.userData.mot.push(mm);
+  });
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(.006,.016,8), mat(key, {}));
+  nose.rotation.z = -Math.PI/2; nose.position.set(.03, 0, 0); g.add(nose);   // μπροστά = +x σώματος
+  g.scale.setScalar(SC); root.add(g); return g;
+}
+const drone = makeDrone('teal', 1), ghost = makeDrone('claret', .4);
+const target = new THREE.Mesh(new THREE.SphereGeometry(.03, 16, 12), mat('tg', {transparent:true, opacity:.5}));
+root.add(target);
+
+function mkLine(key, op, dashed) {
+  const geo = new THREE.BufferGeometry();
+  const m = dashed ? new THREE.LineDashedMaterial({dashSize:.04, gapSize:.03, transparent:true, opacity:op}) : new THREE.LineBasicMaterial({transparent:true, opacity:op});
+  m.userData.c = key; lineMats.push(m);
+  const l = new THREE.Line(geo, m); root.add(l); return l;
+}
+const trail = mkLine('--teal', 1), gtrail = mkLine('--claret', .7), rline = mkLine('--ink', .6, true);
+const wind = new THREE.ArrowHelper(new THREE.Vector3(1,0,0), new THREE.Vector3(), .3, 0x0d7680, .08, .05);
+root.add(wind);
+
+function setLine(l, arr) {
+  l.geometry.setAttribute('position', new THREE.Float32BufferAttribute(arr.flat(), 3));
+  l.geometry.setDrawRange(0, arr.length);
+  if (l.material.isLineDashedMaterial) l.computeLineDistances();
+}
+
+function paint() {
+  for (const m of lineMats) m.color = col(m.userData.c);
+  mats.teal.color = col('--teal'); mats.claret.color = col('--claret'); mats.tg.color = col('--ink');
+  wind.setColor(col('--teal'));
+  drawPlots();
+}
+
+function resize() {
+  const w = view.clientWidth, h = view.clientHeight;
+  renderer.setSize(w, h); cam.aspect = w / h; cam.updateProjectionMatrix();
+}
+new ResizeObserver(() => { resize(); drawPlots(); }).observe(view);
+
+// ---------------- δεδομένα ----------------
+async function load() {
+  const r = await fetch('pin_demo.json');
+  const rd = r.body.getReader(); const parts = []; let n = 0;
+  for (;;) { const {done, value} = await rd.read(); if (done) break; parts.push(value); n += value.length;
+    $('#load').textContent = `Φόρτωση δεδομένων… ${(n/1024).toFixed(0)} KB`; }
+  const txt = new TextDecoder().decode(await new Blob(parts).arrayBuffer());
+  return JSON.parse(txt);
+}
+
+function settle(tt, e, tol = .05, t0 = 1) {
+  let ts = null;
+  for (let i = tt.length - 1; i >= 0 && tt[i] >= t0; i--) { if (e[i] > tol) { ts = i + 1 < tt.length ? tt[i+1] : null; break; } ts = tt[i]; }
+  return ts === null ? null : ts - t0;
+}
+const rmse = (tt, e, t0) => { let s = 0, k = 0; tt.forEach((x, i) => { if (x >= t0) { s += e[i]*e[i]; k++; } }); return Math.sqrt(s/k); };
+const mx = (tt, e, t0) => Math.max(...e.filter((_, i) => tt[i] >= t0));
+const f1 = (x, d = 1) => x.toFixed(d).replace('.', ',');
+
+function header() {
+  const g = k => D.scenarios.find(s => s.key === k);
+  const gu = g('gusts'), st = g('step'), ci = g('circle');
+  const sA = settle(st.t, st.err), sB = settle(st.t, st.gerr);
+  const kf = [
+    [`<i>${f1(gu.metrics.rmse_cm, 2)}</i> / ${f1(gu.metrics_nom.rmse_cm, 2)} cm`, 'RMSE αιώρησης με ριπές: με SysID / ονομαστικός'],
+    [`<i>${f1(sA, 2)} s</i> / ${sB === null ? 'ποτέ' : f1(sB, 2) + ' s'}`, 'βήμα 66 cm: χρόνος μέχρι να μείνει στα 5 cm'],
+    [`<i>${f1(ci.metrics.rmse_cm)}</i> / ${f1(ci.metrics_nom.rmse_cm)} cm`, 'κύκλος r = 0,5 m: RMSE (το υπόλοιπο το λύνει ο TVLQR)'],
+  ];
+  $('#kf').innerHTML = kf.map(([b, s]) => `<div><b>${b}</b><span>${s}</span></div>`).join('');
+  const I = D.ident, T = D.truth;
+  const rows = [
+    ['μάζα m', f1(I.m*1e3, 2) + ' g', f1(T.m*1e3, 1) + ' g (ζυγαριά)'],
+    ['κλίμακα ώσης kT0', f1(I.kT0, 3), f1(T.kT0, 2)],
+    ['καθυστέρηση Δ', f1(I.delay*1e3, 0) + ' ms', '20 ms ασύρματο + υστέρηση βρόχου'],
+    ['lag ρυθμού τ_ω', f1(I.tau_w*1e3, 1) + ' ms', `P-βρόχος ${T.K_rate}/s + κινητήρες ${f1(T.tau_m*1e3,0)} ms`],
+    ['lag ώσης τ_T', f1(I.tau_T*1e3, 1) + ' ms', `κινητήρες ${f1(T.tau_m*1e3,0)} ms (μέρος του στο Δ)`],
+    ['drag D/kg·s⁻¹', I.D.map(x => f1(x, 4)).join(' · '), T.D.map(x => f1(x, 3)).join(' · ')],
+  ];
+  $('#idtab').innerHTML = rows.map(r => `<tr><td>${r[0]}</td><td class="v">${r[1]}</td><td>${r[2]}</td></tr>`).join('');
+}
+
+function pick(i, push = true) {
+  si = i; S = D.scenarios[i]; t = 0;
+  if (push) history.replaceState(null, '', '#' + S.key);
+  $('#tabs').querySelectorAll('button').forEach((b, k) => b.setAttribute('aria-pressed', k === i));
+  $('#desc').textContent = S.desc;
+  const A = S.metrics, B = S.metrics_nom, t0 = S.t_from;
+  const sa = settle(S.t, S.err), sb = settle(S.t, S.gerr);
+  const rows = [['RMSE από ' + f1(t0, 0) + ' s', f1(A.rmse_cm, 2) + ' cm', f1(B.rmse_cm, 2) + ' cm'],
+                ['μέγιστο σφάλμα', f1(A.max_cm) + ' cm', f1(B.max_cm) + ' cm'],
+                ['μέγιστη κλίση', f1(A.max_tilt) + '°', f1(B.max_tilt) + '°'],
+                ['στα 5 cm μετά από', sa === null ? 'ποτέ' : f1(sa, 2) + ' s', sb === null ? 'ποτέ' : f1(sb, 2) + ' s']];
+  if (S.key !== 'step') rows.pop();
+  $('#met').innerHTML = `<span class="h"></span><span class="h">με SysID</span><span class="h">ονομαστικός</span>` +
+    rows.map(r => `<span>${r[0]}</span><span class="a">${r[1]}</span><span class="b">${r[2]}</span>`).join('');
+  setLine(rline, S.pref);
+  setLine(trail, S.p); setLine(gtrail, S.gp);
+  wind.visible = S.key === 'gusts';
+  if (follow) ctl.target.set(S.p[0][0], S.p[0][2], -S.p[0][1]);
+  $('#seek').max = Math.round(S.t[S.t.length-1] * 100);
+  drawPlots(); frame(0);
+}
+
+const qa = new THREE.Quaternion(), qb = new THREE.Quaternion();
+function place(obj, P, Q, i, a) {
+  const j = Math.min(i + 1, P.length - 1);
+  obj.position.set(P[i][0] + (P[j][0]-P[i][0])*a, P[i][1] + (P[j][1]-P[i][1])*a, P[i][2] + (P[j][2]-P[i][2])*a);
+  qa.set(Q[i][1], Q[i][2], Q[i][3], Q[i][0]); qb.set(Q[j][1], Q[j][2], Q[j][3], Q[j][0]);
+  obj.quaternion.copy(qa).slerp(qb, a);
+}
+
+let spin = 0;
+function frame(dtw) {
+  if (!S) return;
+  const n = S.t.length, T = S.t[n-1];
+  const x = Math.min(t / 0.01, n - 1), i = Math.floor(x), a = x - i;
+  place(drone, S.p, S.q, i, a);
+  ghost.visible = ghostOn; gtrail.visible = ghostOn;
+  if (ghostOn) place(ghost, S.gp, S.gq, Math.min(i, S.gp.length - 1), a);
+  const pr = S.pref[i]; target.position.set(...pr);
+  trail.geometry.setDrawRange(0, i + 1); gtrail.geometry.setDrawRange(0, Math.min(i + 1, S.gp.length));
+  const f = S.f[i], fm = .16;
+  spin += dtw * 60;
+  for (const g of [drone, ghost]) g.userData.props.forEach((p, k) => { p.rotation.z = (k % 2 ? -1 : 1) * spin * Math.sqrt(f[k] / .08); });
+  drone.userData.mot.forEach((m, k) => m.material.color.setHSL(0.02 + 0.5 * (1 - f[k]/fm), .7, .45));
+  if (wind.visible) {
+    const w = S.wind[i], L = Math.hypot(...w);
+    wind.position.copy(drone.position).add(new THREE.Vector3(0, 0, .15));
+    if (L > 1e-3) { wind.setDirection(new THREE.Vector3(w[0]/L, w[1]/L, w[2]/L)); wind.setLength(.1 + .4*L, .08, .05); }
+  }
+  if (follow) { const p = drone.position; ctl.target.lerp(new THREE.Vector3(p.x, p.z, -p.y), .15); }
+  $('#clock').textContent = f1(t, 2) + ' s';
+  $('#seek').value = Math.round(t * 100);
+  const u = S.u[Math.min(i, S.u.length - 1)] || [0,0,0,0];
+  $('#live').innerHTML = [['σφάλμα θέσης', f1(S.err[i]*100) + ' cm'], ['κλίση', f1(S.tilt[i]) + '°'],
+    ['εντολή T', f1(u[0], 3) + ' N'], ['εντολή ω', u.slice(1).map(v => f1(v, 2)).join(' · ') + ' rad/s']]
+    .map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('');
+  $('#motors').innerHTML = f.map((v, k) => `<div><span style="height:${Math.max(2, 70*v/fm)}px"></span>f${k+1} ${f1(v, 3)}</div>`).join('');
+  cursorX = t / T;
+  drawCursor();
+}
+
+// ---------------- γραφήματα ----------------
+const plots = [
+  {id:'c_err', get: s => [[s.err.map(v => v*100), '--teal'], [s.gerr.map(v => v*100), '--claret']]},
+  {id:'c_tilt', get: s => [[s.tilt, '--teal']]},
+  {id:'c_f', get: s => [0,1,2,3].map(k => [s.f.map(v => v[k]), ['--teal','--claret','--ink','--mute'][k]]), hline: .0355*9.81/4},
+];
+let cursorX = 0;
+const bases = {};
+function drawPlots() {
+  if (!S) return;
+  for (const P of plots) {
+    const c = $('#' + P.id), w = c.clientWidth, h = c.clientHeight, r = devicePixelRatio || 1;
+    c.width = w * r; c.height = h * r;
+    const g = c.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0);
+    const ser = P.get(S); const T = S.t[S.t.length-1];
+    let lo = Infinity, hi = -Infinity;
+    for (const [y] of ser) for (const v of y) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    if (P.hline) { lo = Math.min(lo, P.hline); hi = Math.max(hi, P.hline); }
+    if (P.id !== 'c_f') lo = 0;
+    const pad = (hi - lo) * .08 || 1; hi += pad; if (P.id === 'c_f') lo -= pad;
+    const L = 44, R = 8, Tp = 6, B = 20;
+    const X = x => L + (w - L - R) * x / T, Y = y => Tp + (h - Tp - B) * (1 - (y - lo) / (hi - lo));
+    g.font = '12px "Libre Franklin",sans-serif'; g.fillStyle = css('--mute'); g.strokeStyle = css('--line'); g.lineWidth = 1;
+    for (let k = 0; k <= 3; k++) { const y = lo + (hi - lo) * k / 3; g.beginPath(); g.moveTo(L, Y(y)); g.lineTo(w - R, Y(y)); g.stroke();
+      g.fillText(y.toFixed(P.id === 'c_f' ? 3 : 1).replace('.', ','), 2, Y(y) + 4); }
+    for (let s = 0; s <= T; s += T > 8 ? 2 : 1) g.fillText(s + ' s', X(s) - 8, h - 4);
+    if (P.hline) { g.setLineDash([4, 4]); g.strokeStyle = css('--mute'); g.beginPath(); g.moveTo(L, Y(P.hline)); g.lineTo(w - R, Y(P.hline)); g.stroke(); g.setLineDash([]); }
+    for (const [y, cn] of ser) {
+      if (cn === '--claret' && !ghostOn) continue;
+      g.strokeStyle = css(cn); g.lineWidth = 1.6; g.beginPath();
+      y.forEach((v, k) => { const px = X(S.t[Math.min(k, S.t.length-1)]), py = Y(v); k ? g.lineTo(px, py) : g.moveTo(px, py); });
+      g.stroke();
+    }
+    bases[P.id] = {img: g.getImageData(0, 0, c.width, c.height), L, R, w, h, r};
+  }
+  drawCursor();
+}
+function drawCursor() {
+  for (const P of plots) {
+    const b = bases[P.id]; if (!b) continue;
+    const g = $('#' + P.id).getContext('2d'); g.putImageData(b.img, 0, 0);
+    g.setTransform(b.r, 0, 0, b.r, 0, 0);
+    const x = b.L + (b.w - b.L - b.R) * cursorX;
+    g.strokeStyle = css('--ink'); g.lineWidth = 1; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, b.h); g.stroke();
+  }
+}
+for (const P of plots) $('#' + P.id).addEventListener('click', e => {
+  const b = bases[P.id]; if (!b || !S) return;
+  const rc = e.target.getBoundingClientRect();
+  const fr = Math.min(Math.max((e.clientX - rc.left - b.L) / (b.w - b.L - b.R), 0), 1);
+  t = fr * S.t[S.t.length-1]; frame(0);
+});
+
+// ---------------- έλεγχοι ----------------
+function setPlay(p) { playing = p; $('#play').setAttribute('aria-pressed', p); $('#play').textContent = p ? '❚❚ Παύση' : '▶ Αναπαραγωγή'; }
+$('#play').addEventListener('click', () => { if (S && t >= S.t[S.t.length-1] - 1e-6) t = 0; setPlay(!playing); });
+$('#seek').addEventListener('input', e => { t = e.target.value / 100; frame(0); });
+document.querySelectorAll('[data-sp]').forEach(b => b.addEventListener('click', () => {
+  speed = +b.dataset.sp; document.querySelectorAll('[data-sp]').forEach(x => x.setAttribute('aria-pressed', x === b));
+}));
+$('#ghost').addEventListener('click', e => { ghostOn = !ghostOn; e.target.setAttribute('aria-pressed', ghostOn); drawPlots(); frame(0); });
+$('#follow').addEventListener('click', e => { follow = !follow; e.target.setAttribute('aria-pressed', follow); if (!follow) ctl.target.set(0, 1, 0); });
+addEventListener('keydown', e => { if (e.key === ' ' && e.target === document.body) { e.preventDefault(); $('#play').click(); } });
+addEventListener('hashchange', () => { const k = D && D.scenarios.findIndex(s => '#' + s.key === location.hash); if (k >= 0 && k !== si) pick(k, false); });
+
+function loop(now) {
+  const dtw = Math.min((now - last) / 1000, .1); last = now;
+  if (playing && S) {
+    t += dtw * speed;
+    const T = S.t[S.t.length-1];
+    if (t >= T) { t = T; setPlay(false); }
+    frame(dtw);
+  }
+  ctl.update(); renderer.render(scene, cam);
+  requestAnimationFrame(loop);
+}
+
+new MutationObserver(paint).observe(document.documentElement, {attributes:true, attributeFilter:['data-theme']});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', paint);
+
+load().then(d => {
+  D = d; $('#load').remove();
+  $('#tabs').innerHTML = D.scenarios.map((s, k) => `<button aria-pressed="false" data-k="${k}">${s.name}</button>`).join('');
+  $('#tabs').querySelectorAll('button').forEach(b => b.addEventListener('click', () => { pick(+b.dataset.k); setPlay(!matchMedia('(prefers-reduced-motion: reduce)').matches); }));
+  header(); resize();
+  const k = D.scenarios.findIndex(s => '#' + s.key === location.hash);
+  pick(k >= 0 ? k : 1, false);
+  paint();
+  setPlay(!matchMedia('(prefers-reduced-motion: reduce)').matches);
+  requestAnimationFrame(t0 => { last = t0; loop(t0); });
+}).catch(err => { $('#load').textContent = 'Τα δεδομένα δεν φόρτωσαν: ' + err.message; });
+}
+</script>
+</body>
+</html>
